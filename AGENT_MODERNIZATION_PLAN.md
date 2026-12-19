@@ -14,7 +14,7 @@ Modernize the nutrition assistant in `src/` while preserving its existing HTTP A
 ## Recommended target architecture
 
 - **Orchestration:** Use LangGraph for the single-agent workflow. Its explicit graph state and checkpoint interfaces directly support the requested pause/resume and recovery behavior. Keep the graph small; do not introduce multi-agent routing unless product requirements call for it.
-- **AI gateway:** Add an application-owned provider interface and configuration layer for the existing Azure OpenAI, OpenAI, and Ollama providers. Resolve the provider/model explicitly at startup or per request. Report provider failures rather than silently switching providers after arbitrary errors.
+- **AI gateway:** Add an application-owned provider interface and configuration layer for the existing Azure OpenAI and OpenAI providers. Resolve the provider/model explicitly at startup or per request. Report provider failures rather than silently switching providers after arbitrary errors.
 - **State:** Identify conversations by an opaque `thread_id`, scoped to an authenticated user. Use Azure Cosmos DB for durable graph checkpoints and a separate history store/container for user-visible messages. Partition session data by `thread_id` to keep session reads targeted. Keep a test/in-memory adapter for unit tests; use Cosmos DB Emulator or a dedicated test account for persistence integration tests.
 - **Tools:** Replace ad-hoc LangChain tool wiring with a typed tool registry. Start with nutrition web search; give tools explicit input/output schemas, timeouts, and permissions. Web search should be independently disableable and must not be required for a basic response unless the workflow explicitly needs it.
 - **Telemetry and budgets:** Emit structured logs and distributed traces with a request/run ID and spans for model calls, graph nodes, and tool calls. Enforce per-run time, iteration, token, cost, and tool-call budgets before continuing execution.
@@ -34,7 +34,7 @@ Modernize the nutrition assistant in `src/` while preserving its existing HTTP A
 
 ### Phase 2 — Provider gateway and typed tools (implemented)
 
-- Introduce typed configuration and a small provider interface for Azure OpenAI, OpenAI, and Ollama.
+- Introduce typed configuration and a small provider interface for Azure OpenAI and OpenAI.
 - Move provider selection out of agent logic; validate required settings early and make fallback policy explicit.
 - Register web search as a typed, permission-controlled tool with bounded execution time and input validation.
 - Keep provider construction reusable and lifecycle-managed; avoid creating clients repeatedly for each request.

@@ -4,6 +4,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from config.settings import ConfigurationError, load_settings
+from tests import OPENAI_ENV
 from storage.persistence import (
     CosmosSessionStore,
     MemorySessionStore,
@@ -151,7 +152,7 @@ class PersistenceTests(unittest.IsolatedAsyncioTestCase):
             os.environ,
             {
                 "AZURE_FUNCTIONS_ENVIRONMENT": "Development",
-                "AI_PROVIDER": "ollama",
+                **OPENAI_ENV,
                 "STATE_BACKEND": "memory",
             },
             clear=True,

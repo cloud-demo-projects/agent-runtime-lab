@@ -6,6 +6,7 @@ from pydantic import ValidationError
 
 from agent.tools import WebSearchInput, build_tool_registry
 from config.settings import load_settings
+from tests import OPENAI_ENV
 
 
 class ToolRegistryTests(unittest.TestCase):
@@ -14,7 +15,7 @@ class ToolRegistryTests(unittest.TestCase):
             os.environ,
             {
                 "AZURE_FUNCTIONS_ENVIRONMENT": "Development",
-                "AI_PROVIDER": "ollama",
+                **OPENAI_ENV,
                 "STATE_BACKEND": "memory",
             },
             clear=True,
@@ -28,7 +29,7 @@ class ToolRegistryTests(unittest.TestCase):
             os.environ,
             {
                 "AZURE_FUNCTIONS_ENVIRONMENT": "Development",
-                "AI_PROVIDER": "ollama",
+                **OPENAI_ENV,
                 "STATE_BACKEND": "memory",
                 "ENABLE_WEB_SEARCH": "true",
                 "ALLOWED_TOOLS": "web_search",

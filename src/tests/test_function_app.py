@@ -10,6 +10,7 @@ import azure.functions as func
 import function_app
 from agent.graph import AgentRunError
 from config.settings import load_settings
+from tests import OPENAI_ENV
 from storage.persistence import SessionAccessDenied
 
 
@@ -108,7 +109,7 @@ class FunctionAppContractTests(unittest.IsolatedAsyncioTestCase):
                 "AUTH_MODE": "development",
                 "LOCAL_USER_ID": "test-user",
                 "STATE_BACKEND": "memory",
-                "AI_PROVIDER": "ollama",
+                **OPENAI_ENV,
                 "AI_MODEL": "test-model",
                 "ENABLE_WEB_SEARCH": "false",
                 "ALLOWED_ORIGINS": "http://localhost:3000",
@@ -123,6 +124,16 @@ class FunctionAppContractTests(unittest.IsolatedAsyncioTestCase):
         )
         self.runtime_patch.start()
         self.addCleanup(self.runtime_patch.stop)
+
+    async def test_missing_key_logs_reason_but_returns_generic_error(self) -> None:
+        with patch.dict(os.environ, {"AI_PROVIDER": "openai", "OPENAI_API_KEY": ""}):
+            with self.assertLogs(level="ERROR") as logs:
+                response = await function_app.generate_meal_plan_fn(_json_request(b"{}"))
+
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("OPENAI_API_KEY", logs.output[0])
+        self.assertNotIn(b"OPENAI_API_KEY", response.get_body())
+        self.runtime_mock.assert_not_awaited()
 
     async def test_meal_plan_success_preserves_fields_and_records_history(self) -> None:
         run_id = str(uuid4())

@@ -5,36 +5,20 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from langchain_core.messages import AIMessage, HumanMessage
-from langchain_ollama import ChatOllama
 from langchain_openai import AzureChatOpenAI, ChatOpenAI
 
 from ai.gateway import AIGateway
 from config.settings import load_settings
+from tests import OPENAI_ENV
 
 
 class AIGatewayTests(unittest.TestCase):
-    def test_explicit_ollama_selection(self) -> None:
+    def test_openai_can_use_a_separate_vision_model(self) -> None:
         with patch.dict(
             os.environ,
             {
                 "AZURE_FUNCTIONS_ENVIRONMENT": "Development",
-                "AI_PROVIDER": "ollama",
-                "AI_MODEL": "test-local-model",
-                "STATE_BACKEND": "memory",
-            },
-            clear=True,
-        ):
-            model = AIGateway(load_settings()).get_chat_model()
-
-        self.assertIsInstance(model, ChatOllama)
-        self.assertEqual(model.model, "test-local-model")
-
-    def test_ollama_can_use_a_separate_vision_model(self) -> None:
-        with patch.dict(
-            os.environ,
-            {
-                "AZURE_FUNCTIONS_ENVIRONMENT": "Development",
-                "AI_PROVIDER": "ollama",
+                **OPENAI_ENV,
                 "AI_MODEL": "test-chat-model",
                 "AI_VISION_MODEL": "test-vision-model",
                 "STATE_BACKEND": "memory",
@@ -45,9 +29,9 @@ class AIGatewayTests(unittest.TestCase):
 
         chat_model = gateway.get_chat_model()
         vision_model = gateway.get_vision_model()
-        self.assertIsInstance(vision_model, ChatOllama)
-        self.assertEqual(chat_model.model, "test-chat-model")
-        self.assertEqual(vision_model.model, "test-vision-model")
+        self.assertIsInstance(vision_model, ChatOpenAI)
+        self.assertEqual(chat_model.model_name, "test-chat-model")
+        self.assertEqual(vision_model.model_name, "test-vision-model")
         self.assertIsNot(chat_model, vision_model)
 
     def test_explicit_openai_selection_requires_and_uses_config(self) -> None:
@@ -97,7 +81,7 @@ class AIGatewayImageTests(unittest.IsolatedAsyncioTestCase):
             os.environ,
             {
                 "AZURE_FUNCTIONS_ENVIRONMENT": "Development",
-                "AI_PROVIDER": "ollama",
+                **OPENAI_ENV,
                 "AI_MODEL": "test-model",
                 "STATE_BACKEND": "memory",
             },

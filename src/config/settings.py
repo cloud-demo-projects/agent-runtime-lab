@@ -45,7 +45,6 @@ class Settings:
     azure_openai_api_key: str
     azure_openai_endpoint: str
     azure_openai_api_version: str
-    ollama_base_url: str
     auth_mode: str
     local_user_id: str
     state_backend: str
@@ -78,16 +77,15 @@ class Settings:
 
 
 def load_settings() -> Settings:
-    provider = os.getenv("AI_PROVIDER", "ollama").strip().lower()
-    if provider not in {"azure_openai", "openai", "ollama"}:
+    provider = os.getenv("AI_PROVIDER", "openai").strip().lower()
+    if provider not in {"azure_openai", "openai"}:
         raise ConfigurationError(
-            "AI_PROVIDER must be one of: azure_openai, openai, ollama"
+            "AI_PROVIDER must be one of: azure_openai, openai"
         )
 
     model_defaults = {
         "azure_openai": os.getenv("AZURE_OPENAI_DEPLOYMENT", "").strip(),
         "openai": os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip(),
-        "ollama": os.getenv("OLLAMA_MODEL", "llama3.2:1b").strip(),
     }
     model = os.getenv("AI_MODEL", model_defaults[provider]).strip()
     if not model:
@@ -145,7 +143,7 @@ def load_settings() -> Settings:
     unsupported_tools = allowed_tools - {"web_search"}
     if unsupported_tools:
         raise ConfigurationError(
-            f"Unsupported ALLOWED_TOOLS entries: {', '.join(sorted(unsupported_tools))}"
+            "Unsupported ALLOWED_TOOLS entries. Only web_search is supported."
         )
     if not web_search_enabled:
         allowed_tools = frozenset()
@@ -153,11 +151,7 @@ def load_settings() -> Settings:
     input_rate = _float("AI_INPUT_COST_PER_MILLION_TOKENS", 0)
     output_rate = _float("AI_OUTPUT_COST_PER_MILLION_TOKENS", 0)
     cost_budget = _float("AI_COST_BUDGET_USD", 0.02)
-    if (
-        provider != "ollama"
-        and cost_budget > 0
-        and (input_rate <= 0 or output_rate <= 0)
-    ):
+    if cost_budget > 0 and (input_rate <= 0 or output_rate <= 0):
         raise ConfigurationError(
             "Cloud providers require both AI_INPUT_COST_PER_MILLION_TOKENS and "
             "AI_OUTPUT_COST_PER_MILLION_TOKENS to enforce AI_COST_BUDGET_USD"
@@ -171,9 +165,6 @@ def load_settings() -> Settings:
         azure_openai_api_key=azure_key,
         azure_openai_endpoint=azure_endpoint,
         azure_openai_api_version=azure_api_version,
-        ollama_base_url=os.getenv(
-            "OLLAMA_BASE_URL", "http://localhost:11434"
-        ).strip(),
         auth_mode=auth_mode,
         local_user_id=os.getenv("LOCAL_USER_ID", "local-user").strip(),
         state_backend=state_backend,

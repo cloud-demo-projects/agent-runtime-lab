@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from auth.identity import UnauthenticatedError, authenticated_user_id
 from config.settings import load_settings
+from tests import OPENAI_ENV
 
 
 def _encoded_principal(principal: dict) -> str:
@@ -29,7 +30,7 @@ class IdentityTests(unittest.TestCase):
                 "AUTH_MODE": "entra_easy_auth",
                 "STATE_BACKEND": "cosmos",
                 "COSMOS_ENDPOINT": "https://example.documents.azure.com",
-                "AI_PROVIDER": "ollama",
+                **OPENAI_ENV,
             },
             clear=True,
         ):
@@ -49,7 +50,7 @@ class IdentityTests(unittest.TestCase):
                 "AUTH_MODE": "entra_easy_auth",
                 "STATE_BACKEND": "cosmos",
                 "COSMOS_ENDPOINT": "https://example.documents.azure.com",
-                "AI_PROVIDER": "ollama",
+                **OPENAI_ENV,
             },
             clear=True,
         ):
@@ -75,7 +76,7 @@ class IdentityTests(unittest.TestCase):
                 "AUTH_MODE": "development",
                 "LOCAL_USER_ID": "local-test-user",
                 "STATE_BACKEND": "memory",
-                "AI_PROVIDER": "ollama",
+                **OPENAI_ENV,
             },
             clear=True,
         ):

@@ -81,8 +81,10 @@ def _authenticate(req: func.HttpRequest, settings: Settings) -> str:
     return authenticated_user_id(req.headers, settings)
 
 
-def _configuration_response(run_id: str | None = None) -> func.HttpResponse:
-    log_event(logging.ERROR, "api.configuration_failed")
+def _configuration_response(
+    error: ConfigurationError, run_id: str | None
+) -> func.HttpResponse:
+    log_event(logging.ERROR, "api.configuration_failed", reason=str(error), run_id=run_id)
     return _error_response(
         "configuration_error",
         "The service is not configured to handle this request.",
@@ -94,8 +96,8 @@ def _configuration_response(run_id: str | None = None) -> func.HttpResponse:
 async def _get_runtime_or_none(run_id: str) -> Any | func.HttpResponse:
     try:
         return await get_runtime()
-    except ConfigurationError:
-        return _configuration_response(run_id)
+    except ConfigurationError as exc:
+        return _configuration_response(exc, run_id)
     except Exception as exc:
         log_event(
             logging.ERROR,
@@ -153,8 +155,8 @@ async def generate_meal_plan_fn(req: func.HttpRequest) -> func.HttpResponse:
         owner_id = _authenticate(req, settings)
     except UnauthenticatedError:
         return _auth_response(run_id)
-    except ConfigurationError:
-        return _configuration_response(run_id)
+    except ConfigurationError as exc:
+        return _configuration_response(exc, run_id)
 
     with span("http.generate_meal_plan", {"run.id": run_id}):
         raw_body = req.get_body() or b""
@@ -276,8 +278,8 @@ async def get_conversation_messages(req: func.HttpRequest) -> func.HttpResponse:
         owner_id = _authenticate(req, settings)
     except UnauthenticatedError:
         return _auth_response(run_id)
-    except ConfigurationError:
-        return _configuration_response(run_id)
+    except ConfigurationError as exc:
+        return _configuration_response(exc, run_id)
 
     try:
         thread_id = str(UUID(req.route_params.get("thread_id", "")))
@@ -341,8 +343,8 @@ async def analyze_photo(req: func.HttpRequest) -> func.HttpResponse:
         _authenticate(req, settings)
     except UnauthenticatedError:
         return _auth_response(run_id)
-    except ConfigurationError:
-        return _configuration_response(run_id)
+    except ConfigurationError as exc:
+        return _configuration_response(exc, run_id)
 
     file = req.files.get("file")
     if not file:

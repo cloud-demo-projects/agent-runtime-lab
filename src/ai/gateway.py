@@ -5,7 +5,6 @@ from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
-from langchain_ollama import ChatOllama
 from langchain_openai import AzureChatOpenAI, ChatOpenAI
 
 from config.settings import Settings
@@ -48,12 +47,7 @@ class AIGateway:
                 temperature=0.4,
                 max_tokens=self.settings.max_completion_tokens,
             )
-        return ChatOllama(
-            model=model_name,
-            base_url=self.settings.ollama_base_url,
-            temperature=0.4,
-            num_predict=self.settings.max_completion_tokens,
-        )
+        raise ValueError("Unsupported AI provider")
 
     async def analyze_image(self, image: bytes, mimetype: str) -> str:
         encoded_image = base64.b64encode(image).decode("ascii")

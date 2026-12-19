@@ -211,15 +211,10 @@ class NutritionAgent:
             model = self.gateway.get_chat_model()
             if self.tools:
                 model = model.bind_tools(list(self.tools.values()))
-            model_kwargs = (
-                {"num_predict": output_limit}
-                if self.settings.ai_provider == "ollama"
-                else {"max_tokens": output_limit}
-            )
             remaining_seconds = max(0.1, budget["deadline"] - time.time())
             try:
                 response = await asyncio.wait_for(
-                    model.bind(**model_kwargs).ainvoke(
+                    model.bind(max_completion_tokens=output_limit).ainvoke(
                         prompt_messages,
                         config={"metadata": {"run_id": run_id}},
                     ),

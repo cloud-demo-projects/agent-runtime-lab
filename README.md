@@ -12,7 +12,7 @@ conversation history, and OpenTelemetry instrumentation.
 src/
   function_app.py       Azure Functions routes and HTTP contracts
   agent/                LangGraph workflow, budgets, and tool loop
-  ai/                   Ollama, OpenAI, and Azure OpenAI gateway
+  ai/                   OpenAI and Azure OpenAI gateway
   api/                  Request/response models
   app/                  Runtime lifecycle and dependency initialization
   auth/                 EasyAuth principal validation
@@ -67,13 +67,13 @@ origin value (default `*`).
 
 From `src/`, install requirements and start the Functions host. Configure
 `local.settings.json` using `sample.local.settings.json` as a template. The
-sample selects Ollama, development authentication, in-memory state, and
-disabled web search; these are local-only defaults.
+sample uses OpenAI with development authentication, in-memory state, and
+web search disabled. Set OPENAI_API_KEY and both per-million token rates
+before starting. For Azure OpenAI, set AI_PROVIDER to azure_openai and
+configure the deployment, credentials, and rates described below.
 
 ```powershell
 python -m pip install -r requirements.txt
-ollama pull llama3.2:1b
-ollama pull llava:latest
 func start
 ```
 
@@ -92,12 +92,11 @@ settings.
 
 ## Provider and agent configuration
 
-- `AI_PROVIDER`: `ollama`, `openai`, or `azure_openai`.
+- `AI_PROVIDER`: `openai` (default) or `azure_openai`.
 - `AI_MODEL`: optional explicit model/deployment name. Otherwise use
-  `OLLAMA_MODEL`, `OPENAI_MODEL`, or `AZURE_OPENAI_DEPLOYMENT`.
+  `OPENAI_MODEL` or `AZURE_OPENAI_DEPLOYMENT`.
 - `AI_VISION_MODEL`: optional vision-capable model/deployment for photo
-  analysis; defaults to `AI_MODEL`. The local sample uses `llava:latest`.
-- Ollama: `OLLAMA_BASE_URL` (defaults to `http://localhost:11434`).
+  analysis and defaults to `AI_MODEL`.
 - OpenAI: `OPENAI_API_KEY`.
 - Azure OpenAI: `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_ENDPOINT`, and
   `AZURE_OPENAI_API_VERSION`.

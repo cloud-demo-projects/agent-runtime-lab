@@ -15,6 +15,7 @@ from agent.graph import AgentRunError, NutritionAgent
 from agent.tools import WebSearchInput
 from ai.gateway import AIGateway
 from config.settings import load_settings
+from tests import OPENAI_ENV
 
 
 class FakeModel:
@@ -51,7 +52,7 @@ class AgentGraphTests(unittest.IsolatedAsyncioTestCase):
                 "AZURE_FUNCTIONS_ENVIRONMENT": "Development",
                 "AUTH_MODE": "development",
                 "STATE_BACKEND": "memory",
-                "AI_PROVIDER": "ollama",
+                **OPENAI_ENV,
                 "AI_MODEL": "test-model",
                 "ENABLE_WEB_SEARCH": "false",
             },
@@ -109,6 +110,13 @@ class AgentGraphTests(unittest.IsolatedAsyncioTestCase):
         prior_messages = model.inputs[1]
         self.assertTrue(any(isinstance(message, HumanMessage) for message in prior_messages))
         self.assertGreaterEqual(len(prior_messages), 3)
+
+    async def test_output_limit_uses_only_max_completion_tokens(self) -> None:
+        model = FakeModel([AIMessage(content="Lunch")])
+        settings = replace(load_settings(), max_completion_tokens=42)
+        agent = self._agent(model, settings)
+        await agent.run("steady energy", "lunch", str(uuid4()), str(uuid4()))
+        self.assertEqual(model.bound_kwargs, {"max_completion_tokens": 42})
 
     async def test_token_budget_stops_before_provider_call(self) -> None:
         model = FakeModel([AIMessage(content="should not run")])

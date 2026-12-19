@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from config.settings import ConfigurationError, load_settings
+from tests import OPENAI_ENV
 
 
 class SettingsTests(unittest.TestCase):
@@ -11,12 +12,13 @@ class SettingsTests(unittest.TestCase):
             os.environ,
             {
                 "AZURE_FUNCTIONS_ENVIRONMENT": "Development",
-                "AI_PROVIDER": "ollama",
+                **OPENAI_ENV,
             },
             clear=True,
         ):
             settings = load_settings()
 
+        self.assertEqual(settings.ai_provider, "openai")
         self.assertEqual(settings.auth_mode, "development")
         self.assertEqual(settings.state_backend, "memory")
         self.assertFalse(settings.web_search_enabled)
@@ -27,7 +29,7 @@ class SettingsTests(unittest.TestCase):
             os.environ,
             {
                 "AZURE_FUNCTIONS_ENVIRONMENT": "Production",
-                "AI_PROVIDER": "ollama",
+                **OPENAI_ENV,
             },
             clear=True,
         ):
@@ -40,7 +42,7 @@ class SettingsTests(unittest.TestCase):
             {
                 "AZURE_FUNCTIONS_ENVIRONMENT": "Production",
                 "AUTH_MODE": "development",
-                "AI_PROVIDER": "ollama",
+                **OPENAI_ENV,
                 "STATE_BACKEND": "memory",
             },
             clear=True,
@@ -92,7 +94,7 @@ class SettingsTests(unittest.TestCase):
                     os.environ,
                     {
                         "AZURE_FUNCTIONS_ENVIRONMENT": "Development",
-                        "AI_PROVIDER": "ollama",
+                        **OPENAI_ENV,
                         "STATE_BACKEND": "memory",
                         key: "NaN",
                     },
@@ -106,7 +108,7 @@ class SettingsTests(unittest.TestCase):
             os.environ,
             {
                 "AZURE_FUNCTIONS_ENVIRONMENT": "Development",
-                "AI_PROVIDER": "ollama",
+                **OPENAI_ENV,
                 "STATE_BACKEND": "memory",
                 "ENABLE_WEB_SEARCH": "true",
                 "ALLOWED_TOOLS": "web_search,admin",
@@ -120,7 +122,7 @@ class SettingsTests(unittest.TestCase):
             os.environ,
             {
                 "AZURE_FUNCTIONS_ENVIRONMENT": "Development",
-                "AI_PROVIDER": "ollama",
+                **OPENAI_ENV,
                 "STATE_BACKEND": "memory",
                 "MAX_AGENT_STEPS": "0",
             },
