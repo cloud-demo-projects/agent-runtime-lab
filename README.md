@@ -1,12 +1,46 @@
 # Nutrition Agent
 
-Azure Functions API for a nutrition assistant, with a configurable model
-gateway, a budgeted LangGraph workflow, optional web search, owner-scoped
-conversation history, and OpenTelemetry instrumentation.
+Nutrition Agent is a Python 3.11 Azure Functions API that generates meal plans,
+analyzes food photos, and retrieves conversation history. It uses **OpenAI**
+(`gpt-4o-mini` by default) or **Azure OpenAI** for inference, including when
+you run the Functions host locally.
 
-![alt text](mermaid-diagram1.png)
+## Technical overview
 
-![alt text](image.png)
+The [HTTP handlers](src/function_app.py) authenticate callers and validate
+requests. The [application runtime](src/app/runtime.py) initializes the agent,
+model gateway, and storage on first use and reuses them across requests.
+
+```mermaid
+flowchart TD
+    API[Azure Functions HTTP API] --> Runtime[Application runtime]
+    Runtime --> Agent[LangGraph meal planning]
+    Runtime --> Photo[Photo analysis]
+    Runtime --> History[Conversation history]
+    Agent <-->|Optional tool calls| Search[Web search via DDGS]
+    Agent --> Gateway[LangChain model gateway]
+    Photo --> Gateway
+    Gateway --> Provider[OpenAI or Azure OpenAI]
+    Agent <-->|Checkpoints| State[In-memory storage or Azure Cosmos DB]
+    History --> State
+    Runtime --> Traces[OpenTelemetry]
+    Traces --> Insights[Application Insights or console]
+```
+
+| Request | Execution path |
+| --- | --- |
+| Generate a meal plan | The API checks thread ownership and looks for a completed run. Otherwise, the [LangGraph agent](src/agent/graph.py) calls the model and any permitted tools, then the API saves the exchange. |
+| Analyze a photo | The [model gateway](src/ai/gateway.py) sends the image directly to the configured vision model, bypassing the agent loop. |
+| Read conversation history | The [storage adapter](src/storage/persistence.py) returns messages for the caller's thread without calling a model. |
+
+### Meal planning workflow
+
+The model can request web searches when enabled. The agent passes tool results
+back to the model until it produces a final answer or reaches a limit on time,
+steps, tool calls, tokens, or estimated cost. LangGraph checkpoints preserve
+conversation context between requests in the same thread.
+
+![Meal planning loop with tool calls, budget checks, and exit paths](image.png)
 
 ## Source layout
 
@@ -45,7 +79,8 @@ Request:
 
 `goal` and `purpose` are required non-empty strings. The response includes
 `meal_plan`, `model`, `run_id`, `thread_id`, and token/cost usage estimates.
-Send an optional UUID `X-Request-ID` to retrieve a completed run idempotently.
+To retry a completed request without another model call, reuse both the
+`thread_id` and the UUID supplied in the original `X-Request-ID` header.
 Invalid JSON and request IDs return HTTP 400; oversized bodies return HTTP 413.
 Agent budget exhaustion returns HTTP 429 or 504, provider errors return HTTP
 502, and unavailable runtime/state returns HTTP 503.
@@ -70,14 +105,18 @@ origin value (default `*`).
 From `src/`, install requirements and start the Functions host. Configure
 `local.settings.json` using `sample.local.settings.json` as a template. The
 sample uses OpenAI with development authentication, in-memory state, and
-web search disabled. Set OPENAI_API_KEY and both per-million token rates
-before starting. For Azure OpenAI, set AI_PROVIDER to azure_openai and
-configure the deployment, credentials, and rates described below.
+web search disabled. Set `OPENAI_API_KEY` and verify the sample's token rates
+for your model before starting. For Azure OpenAI, set `AI_PROVIDER` to
+`azure_openai` and configure the deployment, credentials, and rates described below.
 
 ```powershell
 python -m pip install -r requirements.txt
 func start
 ```
+
+If a request returns HTTP 503 with `configuration_error`, check the
+`reason` field in the host's `api.configuration_failed` log entry.
+The host can report a successful invocation even when the handler returns 503.
 
 Run unit/contract tests and validate the evaluation dataset from `src/`:
 
