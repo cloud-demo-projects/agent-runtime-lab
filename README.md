@@ -5,6 +5,10 @@ analyzes food photos, and retrieves conversation history. It uses **OpenAI**
 (`gpt-4o-mini` by default) or **Azure OpenAI** for inference, including when
 you run the Functions host locally.
 
+![alt text](mermaid-diagram1.png)
+
+![alt text](image.png)
+
 ## Technical overview
 
 The [HTTP handlers](src/function_app.py) authenticate callers and validate
