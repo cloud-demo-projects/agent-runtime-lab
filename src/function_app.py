@@ -96,7 +96,6 @@ def generate_meal_plan_fn(req: func.HttpRequest) -> func.HttpResponse:
         return _cors_response(status_code=204)
 
     try:
-        body = req.get_json()
         raw_body = req.get_body() or b"{}"
         if len(raw_body) > MAX_JSON_BYTES:
             logging.warning("Rejected request body over %s bytes", MAX_JSON_BYTES)
@@ -107,15 +106,33 @@ def generate_meal_plan_fn(req: func.HttpRequest) -> func.HttpResponse:
 
         try:
             body = json.loads(raw_body.decode("utf-8"))
-        except json.JSONDecodeError:
-            return func.HttpResponse(
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return _cors_response(
                 json.dumps({"error": "Invalid JSON payload"}),
                 status_code=400,
-                mimetype="application/json",
+            )
+
+        if not isinstance(body, dict):
+            logging.warning("Rejected meal-plan request with non-object JSON")
+            return _cors_response(
+                json.dumps({"error": "Request JSON must be an object"}),
+                status_code=400,
             )
 
         goal = body.get("goal")
         purpose = body.get("purpose")
+        if (
+            not isinstance(goal, str)
+            or not goal.strip()
+            or not isinstance(purpose, str)
+            or not purpose.strip()
+        ):
+            logging.warning("Rejected meal-plan request without string goal and purpose")
+            return _cors_response(
+                json.dumps({"error": "goal and purpose must be non-empty strings"}),
+                status_code=400,
+            )
+
         result = generate_meal_plan(goal, purpose)
         return _cors_response(json.dumps(result))
     except Exception as e:
@@ -138,42 +155,32 @@ def analyze_photo(req: func.HttpRequest) -> func.HttpResponse:
                 status_code=400
             )
 
-        img_bytes = base64.b64encode(file.stream.read()).decode()
         declared_size = getattr(file, "content_length", None)
         if declared_size and declared_size > MAX_IMAGE_BYTES:
             logging.warning("Rejected upload over %s bytes (declared)", MAX_IMAGE_BYTES)
-            return func.HttpResponse("File too large", status_code=413)
+            return _cors_response("File too large", status_code=413)
 
         image_bytes = file.stream.read(MAX_IMAGE_BYTES + 1)
         if len(image_bytes) > MAX_IMAGE_BYTES:
             logging.warning("Rejected upload over %s bytes (actual)", MAX_IMAGE_BYTES)
-            return func.HttpResponse("File too large", status_code=413)
+            return _cors_response("File too large", status_code=413)
 
         mimetype = getattr(file, "mimetype", "") or ""
         if mimetype and not mimetype.startswith("image/"):
-            return func.HttpResponse("Unsupported file type", status_code=415)
+            return _cors_response("Unsupported file type", status_code=415)
 
+        mimetype = mimetype or "image/jpeg"
         img_bytes = base64.b64encode(image_bytes).decode()
         prompt = "Analyze this meal photo for glycemic impact and inflammation potential."
-
-        # Try Azure OpenAI first
-        if os.getenv("AZURE_OPENAI_API_KEY") and os.getenv("AZURE_OPENAI_ENDPOINT"):
-            client = OpenAI(
-                api_key=os.getenv("AZURE_OPENAI_API_KEY"),
-                base_url=os.getenv("AZURE_OPENAI_ENDPOINT"),
-                default_headers={"api-version": "2024-05-01-preview"}
-            )
-        else:
-            client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
         client, model = _resolve_image_client()
 
         response = client.chat.completions.create(
-            model=os.getenv("AZURE_OPENAI_DEPLOYMENT", "gpt-4o-mini"),
+            model=model,
             messages=[
                 {"role": "system", "content": "You are a nutrition image analyzer."},
                 {"role": "user", "content": [
                     {"type": "text", "text": prompt},
-                    {"type": "image_url", "image_url": f"data:image/jpeg;base64,{img_bytes}"}
+                    {"type": "image_url", "image_url": f"data:{mimetype};base64,{img_bytes}"}
                 ]}
             ]
         )
