@@ -6,6 +6,8 @@ conversation history, and OpenTelemetry instrumentation.
 
 ![alt text](mermaid-diagram1.png)
 
+![alt text](image.png)
+
 ## Source layout
 
 ```text
