@@ -260,10 +260,7 @@ async def generate_meal_plan_fn(req: func.HttpRequest) -> func.HttpResponse:
     route="sessions/{thread_id}/messages",
     methods=["GET", "OPTIONS"],
 )
-async def get_conversation_messages(
-    req: func.HttpRequest,
-    thread_id: str,
-) -> func.HttpResponse:
+async def get_conversation_messages(req: func.HttpRequest) -> func.HttpResponse:
     if req.method == "OPTIONS":
         return _cors_response(status_code=204)
 
@@ -283,7 +280,7 @@ async def get_conversation_messages(
         return _configuration_response(run_id)
 
     try:
-        thread_id = str(UUID(thread_id))
+        thread_id = str(UUID(req.route_params.get("thread_id", "")))
     except (ValueError, TypeError):
         return _error_response("invalid_thread_id", "thread_id must be a UUID.", 400, run_id)
 

@@ -253,7 +253,7 @@ class FunctionAppContractTests(unittest.IsolatedAsyncioTestCase):
             body=b"",
         )
 
-        response = await function_app.get_conversation_messages(request, THREAD_ID)
+        response = await function_app.get_conversation_messages(request)
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(json.loads(response.get_body())["messages"], expected)
