@@ -1,198 +1,398 @@
-import azure.functions as func
-import json, os, base64, logging
-from shared.agentic_health import generate_meal_plan
-import base64
+from __future__ import annotations
+
+import asyncio
 import json
 import logging
 import os
-from threading import Lock
-from typing import Optional, Tuple
-from openai import OpenAI
-from shared.agentic_health import generate_meal_plan
+from typing import Any
+from uuid import UUID, uuid4
+
+import azure.functions as func
+from pydantic import ValidationError
+
+from agent.graph import AgentRunError
+from api.models import ErrorResponse, MealPlanRequest
+from app.runtime import get_runtime
+from auth.identity import UnauthenticatedError, authenticated_user_id
+from config.settings import ConfigurationError, Settings, load_settings
+from observability.telemetry import configure_telemetry, log_event, record_exception, span
+from storage.persistence import SessionAccessDenied
+
 
 app = func.FunctionApp(http_auth_level=func.AuthLevel.ANONYMOUS)
 
 
-MAX_JSON_BYTES = int(os.getenv("MAX_JSON_BYTES", 16 * 1024))
-MAX_IMAGE_BYTES = int(os.getenv("MAX_IMAGE_BYTES", 4 * 1024 * 1024))
-
-_IMAGE_CLIENT_LOCK = Lock()
-_IMAGE_CLIENT: Optional[OpenAI] = None
-_IMAGE_CLIENT_SIGNATURE: Optional[Tuple[str, str, str, str, str]] = None
-_IMAGE_MODEL: Optional[str] = None
-
-
-def _current_image_signature() -> Tuple[str, str, str, str, str]:
-    """Build a signature that reflects the active credentials/configuration."""
-
-    return (
-        os.getenv("AZURE_OPENAI_API_KEY", ""),
-        os.getenv("AZURE_OPENAI_ENDPOINT", ""),
-        os.getenv("AZURE_OPENAI_DEPLOYMENT", "gpt-4o-mini"),
-        os.getenv("OPENAI_API_KEY", ""),
-        os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
-    )
-
-
-def _resolve_image_client() -> Tuple[OpenAI, str]:
-    """Return a cached OpenAI client plus the model to use for vision calls."""
-
-    global _IMAGE_CLIENT, _IMAGE_MODEL, _IMAGE_CLIENT_SIGNATURE
-
-    signature = _current_image_signature()
-
-    with _IMAGE_CLIENT_LOCK:
-        if _IMAGE_CLIENT and _IMAGE_CLIENT_SIGNATURE == signature and _IMAGE_MODEL:
-            return _IMAGE_CLIENT, _IMAGE_MODEL
-
-        azure_key, azure_endpoint, azure_deployment, openai_key, openai_model = signature
-
-        if azure_key and azure_endpoint:
-            logging.info("Using Azure OpenAI vision deployment %s", azure_deployment)
-            client = OpenAI(
-                api_key=azure_key,
-                base_url=azure_endpoint,
-                default_headers={"api-version": "2024-05-01-preview"},
-            )
-            model = azure_deployment
-        elif openai_key:
-            logging.info("Using OpenAI vision model %s", openai_model)
-            client = OpenAI(api_key=openai_key)
-            model = openai_model or "gpt-4o-mini"
-        else:
-            raise RuntimeError("No OpenAI credentials configured for image analysis")
-
-        _IMAGE_CLIENT = client
-        _IMAGE_MODEL = model
-        _IMAGE_CLIENT_SIGNATURE = signature
-
-        return client, model
-
-
-def _get_cors_headers():
-    allowed_origins = os.getenv("ALLOWED_ORIGINS", "*")
+def _get_cors_headers() -> dict[str, str]:
     return {
-        "Access-Control-Allow-Origin": allowed_origins,
+        "Access-Control-Allow-Origin": os.getenv("ALLOWED_ORIGINS", "*"),
         "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type,Authorization",
+        "Access-Control-Allow-Headers": "Content-Type,Authorization,X-Request-ID",
+        "Access-Control-Expose-Headers": "X-Run-ID",
         "Access-Control-Max-Age": "86400",
     }
 
 
-def _cors_response(body="", status_code=200, mimetype="application/json"):
+def _cors_response(
+    body: str = "",
+    status_code: int = 200,
+    mimetype: str = "application/json",
+    headers: dict[str, str] | None = None,
+) -> func.HttpResponse:
+    response_headers = _get_cors_headers()
+    if headers:
+        response_headers.update(headers)
     return func.HttpResponse(
         body=body,
-        status_code=status_code, 
+        status_code=status_code,
         mimetype=mimetype,
-        headers=_get_cors_headers()
+        headers=response_headers,
     )
 
 
-# --- Text-based meal plan endpoint ---
+def _error_response(
+    error_code: str,
+    message: str,
+    status_code: int,
+    run_id: str | None = None,
+    thread_id: str | None = None,
+) -> func.HttpResponse:
+    body = ErrorResponse(
+        error=message,
+        error_code=error_code,
+        run_id=run_id,
+        thread_id=thread_id,
+    )
+    headers = {"X-Run-ID": run_id} if run_id else None
+    return _cors_response(
+        body.model_dump_json(exclude_none=True),
+        status_code=status_code,
+        headers=headers,
+    )
+
+
+def _new_run_id(req: func.HttpRequest) -> str:
+    supplied = req.headers.get("x-request-id")
+    if supplied is None:
+        return str(uuid4())
+    return str(UUID(supplied))
+
+
+def _authenticate(req: func.HttpRequest, settings: Settings) -> str:
+    return authenticated_user_id(req.headers, settings)
+
+
+def _configuration_response(run_id: str | None = None) -> func.HttpResponse:
+    log_event(logging.ERROR, "api.configuration_failed")
+    return _error_response(
+        "configuration_error",
+        "The service is not configured to handle this request.",
+        503,
+        run_id,
+    )
+
+
+async def _get_runtime_or_none(run_id: str) -> Any | func.HttpResponse:
+    try:
+        return await get_runtime()
+    except ConfigurationError:
+        return _configuration_response(run_id)
+    except Exception as exc:
+        log_event(
+            logging.ERROR,
+            "runtime.initialization_failed",
+            run_id=run_id,
+            error_type=type(exc).__name__,
+        )
+        return _error_response(
+            "state_store_unavailable",
+            "The agent runtime is temporarily unavailable.",
+            503,
+            run_id,
+        )
+
+
+def _auth_response(run_id: str | None = None) -> func.HttpResponse:
+    return _error_response(
+        "unauthorized",
+        "An authenticated Entra ID identity is required.",
+        401,
+        run_id,
+    )
+
+
+def _http_status_for_agent_error(error_code: str) -> int:
+    if error_code == "time_budget_exceeded":
+        return 504
+    if error_code in {
+        "step_budget_exceeded",
+        "token_budget_exceeded",
+        "cost_budget_exceeded",
+        "tool_budget_exceeded",
+    }:
+        return 429
+    if error_code == "agent_disabled":
+        return 503
+    return 502
+
+
 @app.function_name(name="generate_meal_plan")
 @app.route(route="generate_meal_plan", methods=["POST", "OPTIONS"])
-def generate_meal_plan_fn(req: func.HttpRequest) -> func.HttpResponse:
+async def generate_meal_plan_fn(req: func.HttpRequest) -> func.HttpResponse:
     if req.method == "OPTIONS":
         return _cors_response(status_code=204)
 
+    run_id = None
     try:
-        raw_body = req.get_body() or b"{}"
-        if len(raw_body) > MAX_JSON_BYTES:
-            logging.warning("Rejected request body over %s bytes", MAX_JSON_BYTES)
-            return _cors_response(
-                json.dumps({"error": "Request body too large"}),
-                status_code=413
-            )
+        run_id = _new_run_id(req)
+    except (ValueError, TypeError):
+        return _error_response("invalid_request_id", "X-Request-ID must be a UUID.", 400)
 
+    try:
+        settings = load_settings()
+        configure_telemetry(settings)
+        owner_id = _authenticate(req, settings)
+    except UnauthenticatedError:
+        return _auth_response(run_id)
+    except ConfigurationError:
+        return _configuration_response(run_id)
+
+    with span("http.generate_meal_plan", {"run.id": run_id}):
+        raw_body = req.get_body() or b""
+        if len(raw_body) > settings.max_json_bytes:
+            return _error_response(
+                "request_too_large",
+                "Request body is too large.",
+                413,
+                run_id,
+            )
         try:
-            body = json.loads(raw_body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            return _cors_response(
-                json.dumps({"error": "Invalid JSON payload"}),
-                status_code=400,
+            request = MealPlanRequest.model_validate_json(raw_body)
+        except (ValidationError, ValueError):
+            return _error_response(
+                "invalid_request",
+                "Provide non-empty goal and purpose strings and an optional UUID thread_id.",
+                400,
+                run_id,
             )
 
-        if not isinstance(body, dict):
-            logging.warning("Rejected meal-plan request with non-object JSON")
+        runtime = await _get_runtime_or_none(run_id)
+        if isinstance(runtime, func.HttpResponse):
+            return runtime
+
+        requested_thread_id = (
+            str(request.thread_id) if request.thread_id is not None else None
+        )
+        thread_id: str | None = None
+        try:
+            thread_id = await runtime.persistence.sessions.ensure_session(
+                owner_id,
+                requested_thread_id,
+            )
+            previous = await runtime.persistence.sessions.get_completed_run(
+                owner_id,
+                thread_id,
+                run_id,
+            )
+            if previous is not None:
+                return _cors_response(
+                    json.dumps(previous),
+                    headers={"X-Run-ID": run_id},
+                )
+
+            result = await runtime.agent.run(
+                request.goal,
+                request.purpose,
+                thread_id,
+                run_id,
+            )
+            await runtime.persistence.sessions.record_exchange(
+                owner_id,
+                thread_id,
+                run_id,
+                f"Goal: {request.goal}\nPurpose: {request.purpose}",
+                result["meal_plan"],
+                result,
+            )
             return _cors_response(
-                json.dumps({"error": "Request JSON must be an object"}),
-                status_code=400,
+                json.dumps(result),
+                headers={"X-Run-ID": run_id},
+            )
+        except SessionAccessDenied:
+            return _error_response(
+                "conversation_not_found",
+                "Conversation is not available.",
+                404,
+                run_id,
+            )
+        except AgentRunError as exc:
+            log_event(
+                logging.WARNING,
+                "agent.run.rejected",
+                run_id=run_id,
+                thread_id=thread_id,
+                error_code=exc.code,
+            )
+            return _error_response(
+                exc.code,
+                str(exc),
+                _http_status_for_agent_error(exc.code),
+                run_id,
+                thread_id,
+            )
+        except Exception as exc:
+            log_event(
+                logging.ERROR,
+                "agent.run.failed",
+                run_id=run_id,
+                error_type=type(exc).__name__,
+            )
+            return _error_response(
+                "agent_unavailable",
+                "The agent could not complete this request.",
+                503,
+                run_id,
+                thread_id,
             )
 
-        goal = body.get("goal")
-        purpose = body.get("purpose")
-        if (
-            not isinstance(goal, str)
-            or not goal.strip()
-            or not isinstance(purpose, str)
-            or not purpose.strip()
-        ):
-            logging.warning("Rejected meal-plan request without string goal and purpose")
-            return _cors_response(
-                json.dumps({"error": "goal and purpose must be non-empty strings"}),
-                status_code=400,
-            )
 
-        result = generate_meal_plan(goal, purpose)
-        return _cors_response(json.dumps(result))
-    except Exception as e:
-        logging.error(str(e))
-        return _cors_response(json.dumps({"error": str(e)}), status_code=500)
+@app.function_name(name="get_conversation_messages")
+@app.route(
+    route="sessions/{thread_id}/messages",
+    methods=["GET", "OPTIONS"],
+)
+async def get_conversation_messages(
+    req: func.HttpRequest,
+    thread_id: str,
+) -> func.HttpResponse:
+    if req.method == "OPTIONS":
+        return _cors_response(status_code=204)
+
+    run_id = None
+    try:
+        run_id = _new_run_id(req)
+    except (ValueError, TypeError):
+        return _error_response("invalid_request_id", "X-Request-ID must be a UUID.", 400)
+
+    try:
+        settings = load_settings()
+        configure_telemetry(settings)
+        owner_id = _authenticate(req, settings)
+    except UnauthenticatedError:
+        return _auth_response(run_id)
+    except ConfigurationError:
+        return _configuration_response(run_id)
+
+    try:
+        thread_id = str(UUID(thread_id))
+    except (ValueError, TypeError):
+        return _error_response("invalid_thread_id", "thread_id must be a UUID.", 400, run_id)
+
+    runtime = await _get_runtime_or_none(run_id)
+    if isinstance(runtime, func.HttpResponse):
+        return runtime
+
+    try:
+        limit = min(100, max(1, int(req.params.get("limit", "50"))))
+        messages = await runtime.persistence.sessions.list_messages(
+            owner_id,
+            thread_id,
+            limit,
+        )
+        return _cors_response(
+            json.dumps({"thread_id": thread_id, "messages": messages}),
+            headers={"X-Run-ID": run_id},
+        )
+    except ValueError:
+        return _error_response("invalid_limit", "limit must be an integer.", 400, run_id)
+    except SessionAccessDenied:
+        return _error_response(
+            "conversation_not_found",
+            "Conversation is not available.",
+            404,
+            run_id,
+        )
+    except Exception as exc:
+        log_event(
+            logging.ERROR,
+            "conversation.read_failed",
+            run_id=run_id,
+            thread_id=thread_id,
+            error_type=type(exc).__name__,
+        )
+        return _error_response(
+            "history_unavailable",
+            "Conversation history is temporarily unavailable.",
+            503,
+            run_id,
+        )
 
 
-# --- Image upload + analysis endpoint ---
-@app.function_name(name="analyze_photo") 
+@app.function_name(name="analyze_photo")
 @app.route(route="analyze_photo", methods=["POST", "OPTIONS"])
-def analyze_photo(req: func.HttpRequest) -> func.HttpResponse:
+async def analyze_photo(req: func.HttpRequest) -> func.HttpResponse:
     if req.method == "OPTIONS":
         return _cors_response(status_code=204)
 
     try:
-        file = req.files.get("file")
-        if not file:
-            return _cors_response(
-                json.dumps({"error": "No file uploaded"}), 
-                status_code=400
+        run_id = _new_run_id(req)
+    except (ValueError, TypeError):
+        return _error_response("invalid_request_id", "X-Request-ID must be a UUID.", 400)
+
+    try:
+        settings = load_settings()
+        configure_telemetry(settings)
+        _authenticate(req, settings)
+    except UnauthenticatedError:
+        return _auth_response(run_id)
+    except ConfigurationError:
+        return _configuration_response(run_id)
+
+    file = req.files.get("file")
+    if not file:
+        return _error_response("missing_file", "Upload an image in the file field.", 400, run_id)
+
+    declared_size = getattr(file, "content_length", None)
+    if declared_size and declared_size > settings.max_image_bytes:
+        return _error_response("image_too_large", "Image exceeds the upload limit.", 413, run_id)
+
+    image_bytes = file.stream.read(settings.max_image_bytes + 1)
+    if len(image_bytes) > settings.max_image_bytes:
+        return _error_response("image_too_large", "Image exceeds the upload limit.", 413, run_id)
+
+    mimetype = (getattr(file, "mimetype", "") or "").lower()
+    if mimetype not in {"image/jpeg", "image/png", "image/gif", "image/webp"}:
+        return _error_response("unsupported_media_type", "Upload a JPEG, PNG, GIF, or WebP image.", 415, run_id)
+
+    runtime = await _get_runtime_or_none(run_id)
+    if isinstance(runtime, func.HttpResponse):
+        return runtime
+
+    with span("http.analyze_photo", {"run.id": run_id, "image.content_type": mimetype}) as current_span:
+        try:
+            analysis = await asyncio.wait_for(
+                runtime.gateway.analyze_image(image_bytes, mimetype),
+                timeout=settings.max_agent_seconds,
+            )
+        except asyncio.TimeoutError as exc:
+            record_exception(current_span, exc, "time_budget_exceeded")
+            return _error_response("time_budget_exceeded", "Image analysis timed out.", 504, run_id)
+        except Exception as exc:
+            record_exception(current_span, exc, "vision_provider_error")
+            log_event(
+                logging.ERROR,
+                "image_analysis.failed",
+                run_id=run_id,
+                provider=settings.ai_provider,
+                error_type=type(exc).__name__,
+            )
+            return _error_response(
+                "analysis_failed",
+                "Image analysis could not be completed.",
+                502,
+                run_id,
             )
 
-        declared_size = getattr(file, "content_length", None)
-        if declared_size and declared_size > MAX_IMAGE_BYTES:
-            logging.warning("Rejected upload over %s bytes (declared)", MAX_IMAGE_BYTES)
-            return _cors_response("File too large", status_code=413)
-
-        image_bytes = file.stream.read(MAX_IMAGE_BYTES + 1)
-        if len(image_bytes) > MAX_IMAGE_BYTES:
-            logging.warning("Rejected upload over %s bytes (actual)", MAX_IMAGE_BYTES)
-            return _cors_response("File too large", status_code=413)
-
-        mimetype = getattr(file, "mimetype", "") or ""
-        if mimetype and not mimetype.startswith("image/"):
-            return _cors_response("Unsupported file type", status_code=415)
-
-        mimetype = mimetype or "image/jpeg"
-        img_bytes = base64.b64encode(image_bytes).decode()
-        prompt = "Analyze this meal photo for glycemic impact and inflammation potential."
-        client, model = _resolve_image_client()
-
-        response = client.chat.completions.create(
-            model=model,
-            messages=[
-                {"role": "system", "content": "You are a nutrition image analyzer."},
-                {"role": "user", "content": [
-                    {"type": "text", "text": prompt},
-                    {"type": "image_url", "image_url": f"data:{mimetype};base64,{img_bytes}"}
-                ]}
-            ]
-        )
-
-        result = {"analysis": response.choices[0].message.content}
-        return _cors_response(json.dumps(result))
-    except Exception as e:
-        logging.error(f"Image analysis failed: {e}")
-        return _cors_response(
-            json.dumps({
-                "error": "Analysis failed. Check API quota or try offline mode.",
-                "details": str(e)
-            }),
-            status_code=500
-        )
+    return _cors_response(
+        json.dumps({"analysis": analysis, "run_id": run_id}),
+        headers={"X-Run-ID": run_id},
+    )

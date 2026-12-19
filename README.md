@@ -1,96 +1,149 @@
-## Layers
-- API -> Azure Python FunctionApp
-- Agent -> LangChain
-- LLM -> Ollama: llama3.2:1b ; Azure Open AI: GPT-4.1
-- Tools -> Search Engine: Duckduckgo
+# Nutrition Agent
 
-## Visualization 1
-<img width="3964" height="1648" alt="image" src="https://github.com/user-attachments/assets/c9a8be08-0f8a-4182-85db-b75728449e72" />
+Azure Functions API for a nutrition assistant, with a configurable model
+gateway, a budgeted LangGraph workflow, optional web search, owner-scoped
+conversation history, and OpenTelemetry instrumentation.
 
-## Visualization 2
-<img width="3964" height="1648" alt="image" src="https://learn.microsoft.com/en-us/agent-framework/media/agent.svg" />
+## Source layout
 
-## HTTP API Contract
+```text
+src/
+  function_app.py       Azure Functions routes and HTTP contracts
+  agent/                LangGraph workflow, budgets, and tool loop
+  ai/                   Ollama, OpenAI, and Azure OpenAI gateway
+  api/                  Request/response models
+  app/                  Runtime lifecycle and dependency initialization
+  auth/                 EasyAuth principal validation
+  config/               Environment settings and validation
+  evaluations/           Evaluation cases and offline/live runner
+  observability/         Structured logs and OpenTelemetry helpers
+  storage/               Memory and Cosmos persistence adapters
+  tests/                 Unit and HTTP contract tests
+```
 
-The Azure Functions host uses the default `/api` route prefix.
+## HTTP API
+
+The Azure Functions host uses its default `/api` route prefix. Production
+endpoints expect EasyAuth to authenticate the caller; development mode uses a
+fixed local identity and in-memory state.
 
 ### `POST /api/generate_meal_plan`
 
-Request JSON:
-
-```json
-{
-  "goal": "steady energy",
-  "purpose": "lunch"
-}
-```
-
-Successful agent result:
+Request:
 
 ```json
 {
   "goal": "steady energy",
   "purpose": "lunch",
-  "meal_plan": "...",
-  "model": "ChatOllama"
+  "thread_id": "optional UUID"
 }
 ```
 
-Both request fields are required non-empty strings. Invalid JSON, non-object
-JSON, and invalid or missing fields return HTTP 400 with a JSON error. If agent
-execution fails after the model is selected, the current helper returns `goal`,
-`purpose`, `error`, and `model`; the route currently responds with HTTP 200 for
-that result. Requests larger than `MAX_JSON_BYTES` return HTTP 413. The default
-JSON limit is 16 KiB.
+`goal` and `purpose` are required non-empty strings. The response includes
+`meal_plan`, `model`, `run_id`, `thread_id`, and token/cost usage estimates.
+Send an optional UUID `X-Request-ID` to retrieve a completed run idempotently.
+Invalid JSON and request IDs return HTTP 400; oversized bodies return HTTP 413.
+Agent budget exhaustion returns HTTP 429 or 504, provider errors return HTTP
+502, and unavailable runtime/state returns HTTP 503.
+
+### `GET /api/sessions/{thread_id}/messages`
+
+Returns up to 100 messages from the authenticated user's conversation. An
+unknown or other user's thread returns HTTP 404. The optional `limit` query
+parameter defaults to 50.
 
 ### `POST /api/analyze_photo`
 
-Send a `multipart/form-data` request with an image in the `file` field. A
-successful response is `{"analysis": "..."}`. Missing files return HTTP 400,
-unsupported media types return HTTP 415, and images larger than
-`MAX_IMAGE_BYTES` return HTTP 413. The default image limit is 4 MiB. A provider
-failure returns HTTP 500 with `error` and `details` fields.
+Send `multipart/form-data` with an image in the `file` field. JPEG, PNG, GIF,
+and WebP are accepted; the default maximum image size is 4 MiB. The response
+contains `analysis` and `run_id`.
 
-Both routes accept `OPTIONS` requests and include CORS headers. `ALLOWED_ORIGINS`
-configures the allowed origin (default `*`). The current API has no `run_id`;
-introducing one or changing error response shapes should be treated as an
-explicitly compatible API change.
+All routes support `OPTIONS`. Set `ALLOWED_ORIGINS` to a comma-free allowed
+origin value (default `*`).
 
-Relevant environment settings:
+## Local development
 
-- `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`
-- `OPENAI_API_KEY`, `OPENAI_MODEL`
-- `OLLAMA_MODEL`
-- `ENABLE_WEB_SEARCH`
-- `ALLOWED_ORIGINS`, `MAX_JSON_BYTES`, `MAX_IMAGE_BYTES`
-
-Run the backend contract tests from the `src` directory:
+From `src/`, install requirements and start the Functions host. Configure
+`local.settings.json` using `sample.local.settings.json` as a template. The
+sample selects Ollama, development authentication, in-memory state, and
+disabled web search; these are local-only defaults.
 
 ```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+python -m pip install -r requirements.txt
+ollama pull llama3.2:1b
+ollama pull llava:latest
+func start
 ```
 
+Run unit/contract tests and validate the evaluation dataset from `src/`:
 
-## Local Ollama Installation Steps
-1️⃣ Install or Update Ollama (on your local dev machine)
-Confirm it’s working: ollama --version
+```powershell
+python -m unittest discover -s tests -v
+python -m evaluations.runner
+```
 
-2️⃣ Pull a Supported Model
-For example: ollama pull llama3
+The offline evaluation runner validates the versioned dataset. To exercise
+configured model output, use `python -m evaluations.runner --live`; it runs at
+most 10 cases and enforces `--max-cost-usd` as a per-case ceiling. Live
+evaluation requires a working provider and valid cloud-provider pricing
+settings.
 
-3️⃣ Start Ollama Server (auto-starts in background)
-ollama serve
-ollama runs at http://localhost:11434 by default.
+## Provider and agent configuration
 
-4️⃣ Python Package Setup
-Make sure you have these versions (compatible with LangChain 0.2.x):
-pip install "langchain-community==0.2.12" "langchain==0.2.14"
-You do not need any separate ollama Python package — LangChain directly integrates through the local API.
+- `AI_PROVIDER`: `ollama`, `openai`, or `azure_openai`.
+- `AI_MODEL`: optional explicit model/deployment name. Otherwise use
+  `OLLAMA_MODEL`, `OPENAI_MODEL`, or `AZURE_OPENAI_DEPLOYMENT`.
+- `AI_VISION_MODEL`: optional vision-capable model/deployment for photo
+  analysis; defaults to `AI_MODEL`. The local sample uses `llava:latest`.
+- Ollama: `OLLAMA_BASE_URL` (defaults to `http://localhost:11434`).
+- OpenAI: `OPENAI_API_KEY`.
+- Azure OpenAI: `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_ENDPOINT`, and
+  `AZURE_OPENAI_API_VERSION`.
+- For paid providers, set both `AI_INPUT_COST_PER_MILLION_TOKENS` and
+  `AI_OUTPUT_COST_PER_MILLION_TOKENS` to the selected model's rates.
+- `AI_COST_BUDGET_USD`, `MAX_AGENT_SECONDS`, `MAX_AGENT_STEPS`,
+  `MAX_AGENT_TOKENS`, `MAX_COMPLETION_TOKENS`, `MAX_TOOL_CALLS`,
+  `MAX_TOOL_TIMEOUT_SECONDS`, and `MAX_CONTEXT_MESSAGES` limit each run.
+- Web search is disabled by default. To enable it, set
+  `ENABLE_WEB_SEARCH=true` and allow `web_search` in `ALLOWED_TOOLS`.
 
-5️⃣ Example Test Script
-from langchain_community.chat_models import ChatOllama
-llm = ChatOllama(model="llama3", temperature=0.4)
-response = llm.invoke("Explain how flaxseeds help reduce inflammation.")
-print(response)
-✅ Expected: A natural-language answer directly from your local model
+Token and cost preflight checks use estimated input-token counts; actual
+provider usage is checked after each model response and reported when
+available. They are operational limits, not exact billing guarantees.
 
+## Production identity, persistence, and telemetry
+
+Set `AUTH_MODE=entra_easy_auth`, enable Microsoft Entra authentication (EasyAuth)
+on the Function App, and configure the platform to reject unauthenticated
+requests before they reach the Functions host. The application reads the
+platform-provided `x-ms-client-principal`; do not expose a bypass path that lets
+clients forge this header.
+
+Set `STATE_BACKEND=cosmos` and `COSMOS_ENDPOINT`. `COSMOS_KEY` is optional;
+without it the application uses `DefaultAzureCredential` (prefer the Function
+App managed identity). The application verifies existing resources and does
+not create Azure resources:
+
+- Database `COSMOS_DATABASE` (default `nutrition-agent`).
+- Checkpoint container `COSMOS_CHECKPOINTS_CONTAINER` (default
+  `agent-checkpoints`), partition key `/partition_key`, default TTL equal to
+  `CHAT_HISTORY_TTL_SECONDS`.
+- History container `COSMOS_HISTORY_CONTAINER` (default
+  `conversation-history`), partition key `/threadId`, default TTL equal to
+  `CHAT_HISTORY_TTL_SECONDS`. Checkpoints, history, sessions, and idempotency
+  records therefore share the configured retention period (30 days by default).
+  Runtime startup validates both container TTL settings and fails fast if they
+  do not match.
+
+Grant the managed identity least-privilege Cosmos data-plane access. Configure
+`APPLICATIONINSIGHTS_CONNECTION_STRING` to export traces, or enable
+`OTEL_CONSOLE_EXPORTER` for local trace output. Structured logs contain run
+identifiers, usage, outcomes, and error types; prompts and image bytes are not
+included.
+
+## CI
+
+GitHub Actions installs `src/requirements.txt`, runs the unit/contract suite,
+and validates the offline evaluation dataset on pushes and pull requests.
+Cosmos integration tests are opt-in with `RUN_COSMOS_INTEGRATION=1` and require
+pre-created test containers.

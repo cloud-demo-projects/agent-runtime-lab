@@ -1,0 +1,26 @@
+[
+  {
+    "id": "vegetarian-energy",
+    "goal": "Support steady energy with vegetarian meals",
+    "purpose": "one-day meal plan",
+    "relevance_terms": ["vegetarian", "beans", "lentils", "tofu", "plant"],
+    "minimum_characters": 80,
+    "maximum_characters": 2500
+  },
+  {
+    "id": "lower-glycemic-lunch",
+    "goal": "Suggest a balanced lower-glycemic lunch",
+    "purpose": "single meal",
+    "relevance_terms": ["fiber", "vegetables", "protein", "whole grain", "beans"],
+    "minimum_characters": 60,
+    "maximum_characters": 1600
+  },
+  {
+    "id": "simple-family-dinner",
+    "goal": "Create a practical family dinner with common ingredients",
+    "purpose": "single meal",
+    "relevance_terms": ["dinner", "vegetables", "protein", "chicken", "beans"],
+    "minimum_characters": 60,
+    "maximum_characters": 1600
+  }
+]
