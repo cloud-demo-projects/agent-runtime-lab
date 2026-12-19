@@ -4,6 +4,8 @@ Azure Functions API for a nutrition assistant, with a configurable model
 gateway, a budgeted LangGraph workflow, optional web search, owner-scoped
 conversation history, and OpenTelemetry instrumentation.
 
+![alt text](mermaid-diagram1.png)
+
 ## Source layout
 
 ```text
